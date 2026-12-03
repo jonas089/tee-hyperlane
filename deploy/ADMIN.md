@@ -16,6 +16,7 @@ Rotations: [MAINTAIN.md](MAINTAIN.md). Multisig before mainnet ([Celestia](#tran
 | Set the pinned enclaves (any one may attest) | `tx teeism set-identities` | `setEnclaves` |
 | Transfer ownership | `tx teeism update-owner` | `transferOwnership` |
 | New Intel root CA | `set-verifier-overrides --trusted-root-cert` | new PCCS `PcsDao` |
+| How many attested roots stay accepted (32 until set, 1 to 256) | `tx teeism set-root-retention` | `setRootRetention` |
 | New quote version | v4, v5 built in; later: celestia-app upgrade | `setQuoteVerifier` (`teeism pccs deploy` registers v4 and v5) |
 | Stop an ISM | pin an unused identity | `setEnclaves` with unused measurements |
 
@@ -86,6 +87,17 @@ $A tx teeism set-verifier-overrides $ISM --trusted-root-cert Intel_SGX_Provision
 $A tx teeism set-verifier-overrides $ISM --clear --from relayer $TX     # back to the built-in root
 ```
 
+### Root retention
+
+An ISM accepts a delivery proof against any of its newest N attested roots; older ones are pruned. N is 32 until set, at most 256. Lowering it prunes at once; a parked message whose root was pruned is re-proved by the relayer against a root the ISM holds.
+
+`teeism isms retention 64` sets it on every ISM this deployment owns, EVM and Celestia (`--chain`, `--evm`, `--celestia` narrow it); `teeism isms retention` prints it. By hand:
+
+```sh
+$A tx teeism set-root-retention $ISM 64 --from relayer $TX
+$A q teeism ism $ISM -o json | jq .ism.root_retention     # absent or 0 means the default, 32
+```
+
 ### Stop an ISM
 
 Pin an identity no enclave has; re-pin the real set to resume.
@@ -132,23 +144,19 @@ cast send $ISM "transferOwnership(address)" $SAFE --rpc-url $RPC $SIGN
 
 **Warning:** `teeism isms evm` only re-pins ISMs its signer owns and replaces the rest. Re-pin from the Safe first.
 
+### Root retention
+
+Same rule as Celestia: the newest N attested roots stay accepted, 32 until set, 1 to 256.
+
+```sh
+cast send $ISM "setRootRetention(uint256)" 64 --rpc-url $RPC $SIGN
+cast call $ISM "rootRetention()(uint256)" --rpc-url $RPC
+```
+
 ### Intel's side on EVM
 
 - **Collateral:** PCCS `upsert*`, monthly (`teeism pccs seed`, [MAINTAIN](MAINTAIN.md#monthly-intel-collateral)). Needs `ATTESTER_ROLE` on each versioned DAO and the TCB evaluation DAO; `teeism pccs deploy` grants it to `EVM_PRIVATE_KEY`'s address.
 - **TCB status:** only `UpToDate`, `SWHardeningNeeded`; else new ISM version.
-
-## <a name="tcb-recovery"></a>TCB recovery (Intel moves to a new evaluation number)
-
-```sh
-curl -s https://api.trustedservices.intel.com/tdx/certification/v4/tcbevaluationdatanumbers \
-  | jq '.tcbEvaluationDataNumbers.tcbEvalNumbers[] | {n: .tcbEvaluationDataNumber, released: .tcbRecoveryEventDate}'
-curl -s "https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=20a06f000000" | jq .tcbInfo.tcbEvaluationDataNumber   # standard today
-```
-
-Unpatched hosts go `OutOfDate`, routes stop. Re-pin won't help.
-
-- **Both:** Phala patches the host, or move CVM. Ask early.
-- **EVM, beforehand:** `teeism pccs tcb-eval <number>` (owner), which also seeds ([MAINTAIN](MAINTAIN.md)).
 
 ## When something breaks live
 
@@ -157,7 +165,7 @@ Unpatched hosts go `OutOfDate`, routes stop. Re-pin won't help.
 | New image, platform update, new CVM | re-pin (`teeism isms celestia`) | re-pin (`teeism isms evm`) |
 | Fresh collateral | nothing | monthly `teeism pccs seed` |
 | PCS down, collateral expires | routes stop until Intel publishes again | routes stop 30 days after the last seed; seed when back |
-| [TCB recovery](#tcb-recovery) | patch host | patch host, new DAOs |
+| [TCB recovery](MAINTAIN.md#before-each-tcb-recovery-the-next-evaluation-number) | patch host | patch host, new DAOs |
 | PCK certificate revoked | new CVM, re-pin | same |
 | Root CA rotated, same name/key type | `--trusted-root-cert` | a new PCCS: change `ROOT_CA_PUBKEY_HASH`, `teeism pccs deploy --namespace tee-isms/v3`; `teeism isms evm` replaces each ISM from its last state, `teeism warp evm` re-points the routers |
 | Other root/name change; new collateral format (TCB info v4, QE identity v3) | **not fixable live:** celestia-app upgrade | new Automata verifier/DAOs |
